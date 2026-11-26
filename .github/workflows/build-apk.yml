@@ -15,15 +15,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Godot 4.3.5
-        uses: chickensoft-games/setup-godot@v2
-        with:
-          version: "4.3.5"
-          include-templates: true
-          cache: true
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unzip wget curl openjdk-17-jdk-headless android-sdk-tools android-sdk-platform-tools android-sdk-build-tools-34 android-sdk-platform-34 android-sdk-ndk
 
-      - name: Verify Godot
-        run: godot --version
+      - name: Download Godot 4.3.5
+        run: |
+          mkdir -p downloads
+          wget -q https://github.com/godotengine/godot/releases/download/4.3.5-stable/Godot_v4.3.5-stable_linux_x86_64.zip -O downloads/Godot_4.3.5.zip
+          unzip -q downloads/Godot_4.3.5.zip -d downloads/
+          sudo mv downloads/Godot_v4.3.5-stable_linux_x86_64 /opt/godot
+          echo "/opt/godot" >> $GITHUB_PATH
+
+      - name: Setup Android SDK path
+        run: |
+          echo "ANDROID_HOME=/usr/lib/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=/usr/lib/android-sdk/ndk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=/usr/lib/android-sdk" >> $GITHUB_ENV
 
       - name: Build APK
         run: |

@@ -11,50 +11,75 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 30
 
-      - name: Install Java
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq openjdk-17-jdk-headless
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Java 17
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openjdk-17-jdk-headless unzip wget
 
       - name: Download Godot 4.3 (stable)
         run: |
-          mkdir -p downloads
-          wget -q "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip" -O downloads/godot.zip
-          unzip -q downloads/godot.zip -d downloads/
-          chmod +x downloads/Godot_v4.3-stable_linux.x86_64
-          echo "Godot downloaded successfully"
+          mkdir -p "$RUNNER_TEMP/godot"
+          wget -q "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip" -O "$RUNNER_TEMP/godot/godot.zip"
+          unzip -q "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          chmod +x "$RUNNER_TEMP/godot/Godot_v4.3-stable_linux.x86_64"
+          ln -sf "$RUNNER_TEMP/godot/Godot_v4.3-stable_linux.x86_64" "$RUNNER_TEMP/godot/godot"
+          echo "$RUNNER_TEMP/godot" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/godot/godot" --version
 
-      - name: Download and Install Export Templates
+      - name: Install Android export templates
         run: |
-          wget -q "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz" -O downloads/export_templates.tpz
-          mkdir -p $HOME/.local/share/godot/export_templates/4.3.stable
-          unzip -q downloads/export_templates.tpz -d $HOME/.local/share/godot/export_templates/4.3.stable
-          # Templates extract to templates/ subdirectory, move contents up
-          if [ -d "$HOME/.local/share/godot/export_templates/4.3.stable/templates" ]; then
-            mv $HOME/.local/share/godot/export_templates/4.3.stable/templates/* $HOME/.local/share/godot/export_templates/4.3.stable/
-          fi
-          ls -la $HOME/.local/share/godot/export_templates/4.3.stable/
-          echo "Export templates installed"
+          wget -q "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz" -O "$RUNNER_TEMP/templates.tpz"
+          DEST="$HOME/.local/share/godot/export_templates/4.3.stable"
+          mkdir -p "$DEST"
+          unzip -q "$RUNNER_TEMP/templates.tpz" -d "$RUNNER_TEMP/tpl"
+          cp -a "$RUNNER_TEMP/tpl/templates/." "$DEST/"
+          test -f "$DEST/android_debug.apk"
+          test -f "$DEST/android_release.apk"
+          echo "Templates installed at $DEST"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 34
-          ndk-version: r27b
-          emulator: false
+      - name: Configure Android SDK for Godot
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "Android SDK not found at $SDK"
+            ls /usr/local/lib/android || true
+            exit 1
+          fi
+          JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(which javac)")")")"
+          echo "Using Android SDK: $SDK"
+          echo "Using JAVA_HOME: $JAVA_HOME"
+          ls "$SDK"
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$SDK"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+
+      - name: Import project resources
+        run: godot --headless --path . --import
 
       - name: Build APK
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
         run: |
           mkdir -p build
-          ./downloads/Godot_v4.3-stable_linux.x86_64 --headless --export-release "Android" build/terraria_polish.apk
+          godot --headless --path . --export-debug "Android" build/terraria_polish.apk
+          ls -lh build/
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: terraria-polish-apk
           path: build/terraria_polish.apk
+          if-no-files-found: error
           retention-days: 7

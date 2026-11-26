@@ -1,217 +1,213 @@
-# scripts/player.gd
 extends CharacterBody2D
 class_name Player
+## Platformer player with grid-based collision, mining and building.
 
-@export var move_speed: float = Globals.MOVE_SPEED
-@export var jump_velocity: float = Globals.JUMP_VELOCITY
-@export var reach: float = Globals.REACH_DISTANCE
-@export var tool_power: int = 1
+const TILE: int = 16
+const BODY_SIZE := Vector2(12.0, 26.0)
+const HOTBAR: Array[int] = [
+	GameGlobals.TileType.DIRT,
+	GameGlobals.TileType.GRASS,
+	GameGlobals.TileType.STONE,
+	GameGlobals.TileType.WOOD,
+	GameGlobals.TileType.SAND,
+	GameGlobals.TileType.CLAY,
+	GameGlobals.TileType.COPPER,
+	GameGlobals.TileType.IRON,
+	GameGlobals.TileType.GOLD,
+	GameGlobals.TileType.AMETHYST,
+]
 
-@onready var animated_sprite: AnimatedSprite2D = %AnimatedSprite
-@onready var camera: Camera2D = %Camera
-@onready var ray_break: RayCast2D = %RayBreak
-@onready var ray_place: RayCast2D = %RayPlace
-@onready var collision: CollisionShape2D = %Collision
-@onready var light_occluder: LightOccluder2D = %LightOccluder
-@onready var hurt_flash: ShaderMaterial = %HurtFlash
+var world: World = null
+var on_ground := false
+var facing := 1
+var health: int = Globals.MAX_HEALTH
+var selected_index: int = 0
+var inventory: Dictionary = {}
 
-var velocity = Vector2.ZERO
-var move_input = 0.0
-var jump_pressed = false
-var break_pressed = false
-var place_pressed = false
-var inventory_slot = 0
-var health = Globals.MAX_HEALTH
-var max_health = Globals.MAX_HEALTH
-var _hurt_timer = 0.0
-var _coyote_time = 0.0
-var _jump_buffer = 0.0
-var _last_ground = false
-
-signal health_changed(current: int, max: int)
+var _touch_dir: float = 0.0
+var _want_jump: bool = false
+var _coyote: float = 0.0
+var _jump_buffer: float = 0.0
+var _using_mouse: bool = false
 
 func _ready() -> void:
-    _setup_animations()
-    _connect_hud()
-    health = max_health
-    Globals.health_changed.emit(health, max_health)
+	inventory = {
+		Globals.TileType.DIRT: 50,
+		Globals.TileType.GRASS: 30,
+		Globals.TileType.STONE: 50,
+		Globals.TileType.WOOD: 40,
+		Globals.TileType.SAND: 20,
+		Globals.TileType.CLAY: 20,
+	}
+	queue_redraw()
 
-func _setup_animations() -> void:
-    animated_sprite.animation_finished.connect(_on_anim_finished)
+func selected_tile() -> int:
+	return HOTBAR[clampi(selected_index, 0, HOTBAR.size() - 1)]
 
-func _connect_hud() -> void:
-    var hud = get_tree().root.get_node("World/HUD")
-    hud.joystick.moved.connect(_on_joystick_moved)
-    hud.action_buttons.jump_pressed.connect(_on_jump_pressed)
-    hud.action_buttons.jump_released.connect(_on_jump_released)
-    hud.action_buttons.break_pressed.connect(_on_break_pressed)
-    hud.action_buttons.break_released.connect(_on_break_released)
-    hud.action_buttons.place_pressed.connect(_on_place_pressed)
-    hud.action_buttons.place_released.connect(_on_place_released)
-    hud.inventory.slot_changed.connect(_on_slot_changed)
+func select_index(index: int) -> void:
+	selected_index = clampi(index, 0, HOTBAR.size() - 1)
+
+func set_move_input(dir: Vector2) -> void:
+	_touch_dir = clampf(dir.x, -1.0, 1.0)
+
+func request_jump() -> void:
+	_want_jump = true
+
+func request_break() -> void:
+	_do_break()
+
+func request_place() -> void:
+	_do_place()
 
 func _physics_process(delta: float) -> void:
-    _handle_coyote_and_buffer(delta)
-    _handle_horizontal_movement()
-    _handle_gravity(delta)
-    _handle_jump()
-    _update_animations()
-    _update_raycasts()
-    _handle_actions()
-    _update_hurt_flash(delta)
-    
-    move_and_slide()
+	var keyboard := Input.get_axis("ui_left", "ui_right")
+	var move := clampf(keyboard + _touch_dir, -1.0, 1.0)
+	if absf(move) > 0.01:
+		facing = 1 if move > 0.0 else -1
+		if is_equal_approx(_touch_dir, 0.0):
+			pass
 
-func _handle_coyote_and_buffer(delta: float) -> void:
-    if is_on_floor():
-        _coyote_time = 0.1
-        _last_ground = true
-    else:
-        _coyote_time -= delta
-        if _last_ground:
-            _last_ground = false
-    
-    if jump_pressed:
-        _jump_buffer = 0.1
-        jump_pressed = false
-    else:
-        _jump_buffer -= delta
+	if Input.is_action_just_pressed("ui_accept"):
+		_want_jump = true
 
-func _handle_horizontal_movement() -> void:
-    velocity.x = move_input * move_speed
-    
-    if move_input > 0.1:
-        animated_sprite.flip_h = false
-        _update_light_occluder(false)
-    elif move_input < -0.1:
-        animated_sprite.flip_h = true
-        _update_light_occluder(true)
+	velocity.x = move * Globals.MOVE_SPEED
+	velocity.y = minf(velocity.y + Globals.GRAVITY * delta, Globals.MAX_FALL_SPEED)
 
-func _handle_gravity(delta: float) -> void:
-    if not is_on_floor():
-        velocity.y += Globals.GRAVITY * delta
-    else:
-        velocity.y = 0
+	# Coyote time + jump buffering.
+	if on_ground:
+		_coyote = 0.10
+	else:
+		_coyote -= delta
+	if _want_jump:
+		_jump_buffer = 0.12
+		_want_jump = false
+	else:
+		_jump_buffer -= delta
+	if _jump_buffer > 0.0 and _coyote > 0.0:
+		velocity.y = Globals.JUMP_VELOCITY
+		_jump_buffer = 0.0
+		_coyote = 0.0
+		on_ground = false
 
-func _handle_jump() -> void:
-    if _jump_buffer > 0 and _coyote_time > 0:
-        velocity.y = jump_velocity
-        _jump_buffer = 0
-        _coyote_time = 0
-        _spawn_jump_dust()
+	_move_x(velocity.x * delta)
+	on_ground = false
+	_move_y(velocity.y * delta)
 
-func _spawn_jump_dust() -> void:
-    var dust = ParticlePool.get("jump_dust")
-    if dust:
-        dust.global_position = global_position + Vector2(0, 14)
-        dust.restart()
+	if global_position.y > Globals.WORLD_H * TILE + 200:
+		_respawn()
 
-func _update_animations() -> void:
-    if not is_on_floor():
-        if velocity.y < 0:
-            animated_sprite.play("jump")
-        else:
-            animated_sprite.play("fall")
-    elif abs(move_input) > 0.1:
-        animated_sprite.play("run")
-    else:
-        animated_sprite.play("idle")
+func _move_x(amount: float) -> void:
+	var remaining := absf(amount)
+	var dir := signf(amount)
+	while remaining > 0.001:
+		var step := minf(2.0, remaining) * dir
+		global_position.x += step
+		if _collides():
+			global_position.x -= step
+			velocity.x = 0.0
+			return
+		remaining -= 2.0
 
-func _update_raycasts() -> void:
-    var target = get_global_mouse_position()
-    var dir = (target - global_position).normalized()
-    ray_break.target_position = dir * reach
-    ray_place.target_position = dir * (reach + Globals.TILE_SIZE)
+func _move_y(amount: float) -> void:
+	var remaining := absf(amount)
+	var dir := signf(amount)
+	while remaining > 0.001:
+		var step := minf(2.0, remaining) * dir
+		global_position.y += step
+		if _collides():
+			global_position.y -= step
+			if dir > 0.0:
+				on_ground = true
+			velocity.y = 0.0
+			return
+		remaining -= 2.0
 
-func _handle_actions() -> void:
-    if break_pressed:
-        _try_break()
-        break_pressed = false
-    if place_pressed:
-        _try_place()
-        place_pressed = false
+func _collides() -> bool:
+	if world == null:
+		return false
+	var rect := Rect2(global_position - BODY_SIZE * 0.5, BODY_SIZE)
+	var x0 := floori(rect.position.x / TILE)
+	var x1 := floori((rect.end.x - 0.01) / TILE)
+	var y0 := floori(rect.position.y / TILE)
+	var y1 := floori((rect.end.y - 0.01) / TILE)
+	for ty in range(y0, y1 + 1):
+		for tx in range(x0, x1 + 1):
+			if world.is_solid(tx, ty):
+				return true
+	return false
 
-func _try_break() -> void:
-    if ray_break.is_colliding():
-        var world_pos = ray_break.get_collision_point()
-        var world = get_parent()
-        if world.has_method("break_tile_at"):
-            world.break_tile_at(world_pos, tool_power)
+func _aim_tile() -> Vector2i:
+	var target: Vector2
+	if _using_mouse:
+		target = get_global_mouse_position()
+	else:
+		target = global_position + Vector2(float(facing) * TILE * 2.5, 6.0)
+	var offset := target - global_position
+	var max_reach := float(Globals.REACH_TILES * TILE)
+	if offset.length() > max_reach:
+		target = global_position + offset.normalized() * max_reach
+	return world.world_to_tile(target)
 
-func _try_place() -> void:
-    if ray_place.is_colliding():
-        var world_pos = ray_place.get_collision_point()
-        var tile = Globals.TileType.WOOD
-        var inv = get_tree().root.get_node("World/HUD/Inventory")
-        if inv:
-            tile = inv.get_selected_tile()
-        var world = get_parent()
-        if world.has_method("place_tile_at"):
-            world.place_tile_at(world_pos, tile)
+func _do_break() -> void:
+	if world == null:
+		return
+	var tp := _aim_tile()
+	var center := Vector2(tp.x * TILE + TILE / 2, tp.y * TILE + TILE / 2)
+	if center.distance_to(global_position) > float(Globals.REACH_TILES * TILE) + TILE:
+		return
+	var broken := world.break_tile(center)
+	if broken != Globals.TileType.AIR:
+		inventory[broken] = int(inventory.get(broken, 0)) + 1
+		Globals.inventory_changed.emit()
 
-func _update_hurt_flash(delta: float) -> void:
-    if _hurt_timer > 0:
-        _hurt_timer -= delta
-        hurt_flash.set_shader_parameter("flash_amount", _hurt_timer / 0.2)
-    else:
-        hurt_flash.set_shader_parameter("flash_amount", 0.0)
+func _do_place() -> void:
+	if world == null:
+		return
+	var tile_type := selected_tile()
+	var count := int(inventory.get(tile_type, 0))
+	if count <= 0:
+		return
+	var tp := _aim_tile()
+	var center := Vector2(tp.x * TILE + TILE / 2, tp.y * TILE + TILE / 2)
+	if center.distance_to(global_position) > float(Globals.REACH_TILES * TILE) + TILE:
+		return
+	if world.place_tile(center, tile_type):
+		inventory[tile_type] = count - 1
+		Globals.inventory_changed.emit()
 
-func take_damage(amount: int, knockback: Vector2) -> void:
-    health = max(health - amount, 0)
-    _hurt_timer = 0.2
-    velocity += knockback
-    Globals.health_changed.emit(health, max_health)
-    Globals.player_damaged.emit(amount, knockback)
-    
-    if health <= 0:
-        _die()
+func take_damage(amount: int) -> void:
+	health = maxi(health - amount, 0)
+	Globals.health_changed.emit(health, Globals.MAX_HEALTH)
+	if health <= 0:
+		_respawn()
 
 func heal(amount: int) -> void:
-    health = min(health + amount, max_health)
-    Globals.health_changed.emit(health, max_health)
-    Globals.player_healed.emit(amount)
+	health = mini(health + amount, Globals.MAX_HEALTH)
+	Globals.health_changed.emit(health, Globals.MAX_HEALTH)
 
-func _die() -> void:
-    # Respawn logic
-    global_position = Vector2(0, -200)
-    health = max_health
-    velocity = Vector2.ZERO
-    Globals.health_changed.emit(health, max_health)
+func _respawn() -> void:
+	if world != null:
+		global_position = world.get_spawn_position()
+	velocity = Vector2.ZERO
+	health = Globals.MAX_HEALTH
+	Globals.health_changed.emit(health, Globals.MAX_HEALTH)
 
-func _spawn_landing_dust() -> void:
-    var dust = ParticlePool.get("landing_dust")
-    if dust:
-        dust.global_position = global_position + Vector2(0, 14)
-        dust.restart()
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_using_mouse = true
+	elif event is InputEventMouseButton and event.pressed:
+		_using_mouse = true
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			_do_break()
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			_do_place()
 
-func _on_anim_finished() -> void:
-    pass
-
-# Touch/Input bridges
-func _on_joystick_moved(dir: Vector2) -> void:
-    move_input = dir.x
-
-func _on_jump_pressed() -> void: jump_pressed = true
-func _on_jump_released() -> void: jump_pressed = false
-func _on_break_pressed() -> void: break_pressed = true
-func _on_break_released() -> void: break_pressed = false
-func _on_place_pressed() -> void: place_pressed = true
-func _on_place_released() -> void: place_pressed = false
-func _on_slot_changed(slot: int) -> void: inventory_slot = slot
-
-func _update_light_occluder(flip: bool) -> void:
-    light_occluder.flip_h = flip
-
-func _input(event: InputEvent) -> void:
-    if event is InputEventKey:
-        if event.pressed:
-            match event.keycode:
-                KEY_A, KEY_LEFT: move_input = -1
-                KEY_D, KEY_RIGHT: move_input = 1
-                KEY_SPACE, KEY_W, KEY_UP: jump_pressed = true
-                KEY_E: break_pressed = true
-                KEY_Q: place_pressed = true
-        else:
-            match event.keycode:
-                KEY_A, KEY_LEFT: move_input = 0 if move_input < 0 else move_input
-                KEY_D, KEY_RIGHT: move_input = 0 if move_input > 0 else move_input
+func _draw() -> void:
+	var body := Rect2(-BODY_SIZE.x * 0.5, -BODY_SIZE.y * 0.5, BODY_SIZE.x, BODY_SIZE.y)
+	draw_rect(body, Color(0.22, 0.42, 0.85))
+	var head := Rect2(-6.0, -BODY_SIZE.y * 0.5, 12.0, 9.0)
+	draw_rect(head, Color(0.95, 0.78, 0.6))
+	var eye_x := 2.0 if facing > 0 else -4.0
+	draw_rect(Rect2(eye_x, -11.0, 2.0, 2.0), Color(0.1, 0.1, 0.1))
+	var arm_x := 6.0 if facing > 0 else -8.0
+	draw_rect(Rect2(arm_x, -3.0, 2.0, 10.0), Color(0.16, 0.32, 0.7))

@@ -15,29 +15,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq unzip wget curl openjdk-17-jdk-headless android-sdk-tools android-sdk-platform-tools android-sdk-build-tools-34 android-sdk-platform-34 android-sdk-ndk
+      - name: Install Java (required for Android export)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq openjdk-17-jdk-headless
 
-      - name: Download Godot 4.3.5
+      - name: Download Godot 4.3 (stable)
         run: |
           mkdir -p downloads
-          wget -q https://github.com/godotengine/godot/releases/download/4.3.5-stable/Godot_v4.3.5-stable_linux_x86_64.zip -O downloads/Godot_4.3.5.zip
-          unzip -q downloads/Godot_4.3.5.zip -d downloads/
-          sudo mv downloads/Godot_v4.3.5-stable_linux_x86_64 /opt/godot
-          echo "/opt/godot" >> $GITHUB_PATH
+          wget -q "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip" -O downloads/godot.zip
+          unzip -q downloads/godot.zip -d downloads/
+          chmod +x downloads/Godot_v4.3-stable_linux.x86_64
+          echo "Godot downloaded successfully"
 
-      - name: Setup Android SDK path
+      - name: Download Android Export Templates
         run: |
-          echo "ANDROID_HOME=/usr/lib/android-sdk" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=/usr/lib/android-sdk/ndk" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=/usr/lib/android-sdk" >> $GITHUB_ENV
+          wget -q "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz" -O downloads/export_templates.tpz
+          mkdir -p $HOME/.local/share/godot/export_templates/4.3.stable
+          unzip -q downloads/export_templates.tpz -d $HOME/.local/share/godot/export_templates/4.3.stable
+          echo "Export templates installed"
+
+      - name: Setup Android SDK (command line tools)
+        run: |
+          mkdir -p $HOME/android-sdk
+          cd $HOME/android-sdk
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O cmdtools.zip
+          unzip -q cmdtools.zip
+          yes | ./cmdline-tools/bin/sdkmanager --sdk_root=$HOME/android-sdk --licenses > /dev/null 2>&1 || true
+          $HOME/android-sdk/cmdline-tools/bin/sdkmanager --sdk_root=$HOME/android-sdk "platform-tools" "build-tools;34.0.0" "platforms;android-34" "ndk;27.1.12077973" > /dev/null 2>&1 || true
+          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$HOME/android-sdk/ndk" >> $GITHUB_ENV
 
       - name: Build APK
         run: |
           mkdir -p build
-          godot --headless --export-release "Android" build/terraria_polish.apk
+          ./downloads/Godot_v4.3-stable_linux.x86_64 --headless --export-release "Android" build/terraria_polish.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

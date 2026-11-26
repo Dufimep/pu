@@ -52,6 +52,9 @@ jobs:
             exit 1
           fi
           JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(which javac)")")")"
+          if [ -d /usr/lib/jvm/java-17-openjdk-amd64 ]; then
+            JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          fi
           echo "Using Android SDK: $SDK"
           echo "Using JAVA_HOME: $JAVA_HOME"
           ls "$SDK"
